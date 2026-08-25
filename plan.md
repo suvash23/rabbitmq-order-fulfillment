@@ -23,8 +23,8 @@ Every phase follows this format:
 - [x] **Phase 2** — Start RabbitMQ & PostgreSQL, explore the Management UI
 - [x] **Phase 3** — The Basics: Default Exchange and Simple Queues (Standalone PHP)
 - [x] **Phase 4** — Worker Queues & Fair Dispatch (Prefetch Count)
-- [ ] **Phase 5** — Message Acknowledgements (ack, nack, reject) ← **YOU ARE HERE**
-- [ ] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services)
+- [x] **Phase 5** — Message Acknowledgements (ack, nack, reject)
+- [ ] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services) ← **YOU ARE HERE**
 - [ ] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys)
 - [ ] **Phase 8** — Integrating with Laravel Web API
 - [ ] **Phase 9** — Building the Notification and Inventory Consumers
@@ -245,3 +245,62 @@ php laravel/ack_producer.php
 [✓] ACK   — Retry succeeded! Message acknowledged.
 ```
 Notice Order #102 appears **twice** (attempts 1 and 2) — the requeue rescued it!
+
+---
+
+## Phase 6 — Fanout Exchanges (Broadcast to Multiple Services)
+
+### RabbitMQ concepts you will learn
+
+| Concept | What it is |
+|---|---|
+| **Exchange** | A routing agent. Producers send to exchanges, never directly to queues. The exchange decides how to route messages. |
+| **Fanout Exchange** | Broadcasts every incoming message to **all** bound queues. The routing key is completely ignored. |
+| **Binding** | A link between an exchange and a queue. `queue_bind()` tells RabbitMQ "copy messages from this exchange into this queue." |
+| **Per-service queues** | Unlike Phase 4 (multiple workers sharing 1 queue → each message processed once), here each service has its own queue → each message processed by **every** service. |
+
+**Key contrast with Phase 4 (Worker Queues):**
+- Phase 4: `[Producer] → [Queue] → Worker A OR Worker B` — load balanced, once only
+- Phase 6: `[Producer] → [Fanout Exchange] → [Queue A] → Inventory Service`
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;`→ [Queue B] → Shipping Service`
+
+### Implementation
+- `laravel/fanout_producer.php` — publishes 3 orders to the `order.fanout` exchange
+- `laravel/fanout_consumer_inventory.php` — Inventory Service: binds `inventory.notifications` queue
+- `laravel/fanout_consumer_shipping.php` — Shipping Service: binds `shipping.notifications` queue
+
+### Commands to run
+```bash
+# Terminal 1 — Inventory Service
+php laravel/fanout_consumer_inventory.php
+
+# Terminal 2 — Shipping Service
+php laravel/fanout_consumer_shipping.php
+
+# Terminal 3 — Publish 3 orders
+php laravel/fanout_producer.php
+```
+
+### How to test it
+1. Start both consumers before publishing.
+2. Publish 3 orders — watch **both** terminals receive **all 3** orders simultaneously.
+3. Try stopping one consumer before publishing — its queue still accumulates messages.
+   Then restart it and watch it process the backlog (queue durability in action).
+
+### Expected output
+```
+# Inventory Service terminal:
+[INVENTORY] ▶ New Order Received!
+            Order ID : ORD-001
+            Product  : Laptop (qty: 1)
+            Action   : Reserving stock for Laptop...
+            ✓ Stock reserved successfully.
+
+# Shipping Service terminal (same message, same time):
+[SHIPPING]  ▶ New Order Received!
+            Order ID : ORD-001
+            Product  : Laptop
+            Action   : Preparing shipment label...
+            ✓ Shipment scheduled. Label printed.
+```
+Both services process every order — the producer only published **once**.
