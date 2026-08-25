@@ -24,8 +24,8 @@ Every phase follows this format:
 - [x] **Phase 3** — The Basics: Default Exchange and Simple Queues (Standalone PHP)
 - [x] **Phase 4** — Worker Queues & Fair Dispatch (Prefetch Count)
 - [x] **Phase 5** — Message Acknowledgements (ack, nack, reject)
-- [ ] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services) ← **YOU ARE HERE**
-- [ ] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys)
+- [x] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services)
+- [ ] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys) ← **YOU ARE HERE**
 - [ ] **Phase 8** — Integrating with Laravel Web API
 - [ ] **Phase 9** — Building the Notification and Inventory Consumers
 - [ ] **Phase 10** — Dead Letter Exchanges (DLX) & Retry Mechanisms
@@ -304,3 +304,61 @@ php laravel/fanout_producer.php
             ✓ Shipment scheduled. Label printed.
 ```
 Both services process every order — the producer only published **once**.
+
+---
+
+## Phase 7 — Topic Exchanges (Pattern Matching & Routing Keys)
+
+### RabbitMQ concepts you will learn
+
+| Concept | What it is |
+|---|---|
+| **Topic Exchange** | Routes messages based on a routing key that matches a **pattern** using wildcards. |
+| **Routing Key format** | Dot-separated words: `order.placed`, `payment.failed`, `shipment.dispatched` |
+| **`*` wildcard** | Matches exactly **one** word. `order.*` matches `order.placed` but NOT `order.placed.urgent` |
+| **`#` wildcard** | Matches **zero or more** words. `order.#` matches `order.placed`, `order.placed.urgent`, `order.x.y.z` |
+| **Selective fanout** | Different services subscribe to different patterns — each only gets what it needs |
+
+**The 3 binding patterns in this phase:**
+
+| Consumer | Pattern | Receives |
+|---|---|---|
+| Order Service | `order.*` | `order.placed`, `order.cancelled`, `order.updated` (not shipment, not payment) |
+| Payment Service | `payment.#` | `payment.failed` and any future `payment.*.*` events |
+| Audit Service | `#` | **Everything** — catch-all observer |
+
+**Fanout vs Topic:**
+- Fanout: broadcast to ALL queues, no routing key control
+- Topic: each queue subscribes to a **pattern** — precise, flexible, future-proof
+
+### Implementation
+- `laravel/topic_producer.php` — publishes 5 events with different routing keys to `shop.events`
+- `laravel/topic_consumer_orders.php` — binds `order.*` → receives 3 of 5 events
+- `laravel/topic_consumer_payments.php` — binds `payment.#` → receives 1 of 5 events
+- `laravel/topic_consumer_audit.php` — binds `#` → receives all 5 events
+
+### Commands to run
+```bash
+# Terminal 1 — Order Service
+php laravel/topic_consumer_orders.php
+
+# Terminal 2 — Payment Service
+php laravel/topic_consumer_payments.php
+
+# Terminal 3 — Audit Service (catch-all)
+php laravel/topic_consumer_audit.php
+
+# Terminal 4 — Publish 5 events
+php laravel/topic_producer.php
+```
+
+### Expected message routing
+| Routing Key | Order Service (`order.*`) | Payment Service (`payment.#`) | Audit Service (`#`) |
+|---|---|---|---|
+| `order.placed` | ✓ | ✗ | ✓ |
+| `order.cancelled` | ✓ | ✗ | ✓ |
+| `payment.failed` | ✗ | ✓ | ✓ |
+| `order.updated` | ✓ | ✗ | ✓ |
+| `shipment.dispatched` | ✗ | ✗ | ✓ |
+
+**Count:** Order=3, Payment=1, Audit=5
