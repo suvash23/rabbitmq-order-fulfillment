@@ -20,9 +20,9 @@ Every phase follows this format:
 ## Progress Tracker
 
 - [x] **Phase 1** — Project architecture & Docker environment
-- [ ] **Phase 2** — Start RabbitMQ & PostgreSQL, explore the Management UI ← **YOU ARE HERE**
-- [ ] **Phase 3** — The Basics: Default Exchange and Simple Queues (Standalone PHP)
-- [ ] **Phase 4** — Worker Queues & Fair Dispatch (Prefetch Count)
+- [x] **Phase 2** — Start RabbitMQ & PostgreSQL, explore the Management UI
+- [x] **Phase 3** — The Basics: Default Exchange and Simple Queues (Standalone PHP)
+- [ ] **Phase 4** — Worker Queues & Fair Dispatch (Prefetch Count) ← **YOU ARE HERE**
 - [ ] **Phase 5** — Message Acknowledgements (ack, nack, reject)
 - [ ] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services)
 - [ ] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys)
@@ -96,4 +96,40 @@ docker ps
 ### Expected output
 - The docker containers should be in a "Up" state (healthy).
 - Logging into the web UI works.
+
+---
+
+## Phase 3 — The Basics: Default Exchange and Simple Queues (Standalone PHP)
+
+### RabbitMQ concepts you will learn
+
+| Concept | What it is |
+|---|---|
+| **Default Exchange** | A pre-declared direct exchange (`""` empty string). Every queue is automatically bound to it with a routing key equal to the queue name. |
+| **Queues** | Buffers that store messages. |
+| **Publishing & Consuming** | How to send messages (publish) and how to receive messages (consume/subscribe) using `php-amqplib`. |
+
+### Implementation
+We will build a simple producer and consumer as raw PHP scripts inside the `laravel` folder just to understand the barebones connection structure without any framework wrappers. 
+- `laravel/producer.php`
+- `laravel/consumer.php`
+
+### Commands to run
+```bash
+# In one terminal, start the consumer (it will wait for messages)
+docker exec -it rabbitmq-laravel-app php /var/www/html/consumer.php
+
+# In another terminal, run the producer to send a message
+docker exec -it rabbitmq-laravel-app php /var/www/html/producer.php
+```
+
+### How to test it
+1. We will write `producer.php` to push a basic "Hello World!" message to a queue named `test_queue`. 
+2. We will write `consumer.php` to start listening to `test_queue` and print out any received messages.
+3. Observe the message being pushed and processed via the command line output.
+4. (Optional) Check the RabbitMQ Management UI while the consumer is running to see the queue dynamically created and active.
+
+### Expected output
+- Consumer script keeps running and displays: `[*] Waiting for messages. To exit press CTRL+C`
+- When the producer is run, the consumer prints: `[x] Received 'Hello World!'`
 
