@@ -133,3 +133,62 @@ docker exec -it rabbitmq-laravel-app php /var/www/html/producer.php
 - Consumer script keeps running and displays: `[*] Waiting for messages. To exit press CTRL+C`
 - When the producer is run, the consumer prints: `[x] Received 'Hello World!'`
 
+---
+
+## Phase 4 — Worker Queues & Fair Dispatch (Prefetch Count)
+
+### RabbitMQ concepts you will learn
+
+| Concept | What it is |
+|---|---|
+| **Durable Queues** | Queues that survive a broker restart (`durable: true`). Without this, the queue and all its messages vanish if RabbitMQ restarts. |
+| **Persistent Messages** | Messages written to disk (`delivery_mode: 2`). Requires a durable queue; together they give you crash-safe messaging. |
+| **Manual Acknowledgement** | A worker sends `basic_ack` only *after* it finishes processing. If it crashes mid-task, RabbitMQ re-queues the message automatically — no data loss. |
+| **Prefetch Count (QoS)** | `basic_qos(prefetch_count: 1)` — the broker won't hand a worker more than 1 un-acked message at a time. This is **fair dispatch**: fast workers pick up more tasks; slow workers aren't overloaded. |
+| **Round-robin vs Fair Dispatch** | Without QoS, RabbitMQ pre-dispatches equally — Worker 1 gets tasks 1,3,5… Worker 2 gets 2,4,6… regardless of speed. *With* QoS=1, the next free worker always gets the next task. |
+
+### Implementation
+- `laravel/worker.php` — durable consumer with `prefetch_count=1` and manual ack
+- `laravel/task_producer.php` — sends 9 tasks with varying "weight" (dots = seconds to sleep)
+
+### How to test it
+
+**Step 1 — Open 3 terminals from the project root.**
+
+**Terminal 1 (Worker A — will be the FAST worker):**
+```bash
+php laravel/worker.php
+```
+
+**Terminal 2 (Worker B — will be the SLOW worker):**
+```bash
+php laravel/worker.php
+```
+
+**Terminal 3 — Send all tasks:**
+```bash
+php laravel/task_producer.php
+```
+
+**Step 2 — Observe fair dispatch in action.**
+- Tasks with 1 dot (1s) are fast → Worker A will pick up more of them.
+- Tasks with 3 dots (3s) are slow → whichever worker gets them will be busy longer.
+- With `prefetch=1`, RabbitMQ only assigns a new task when a worker has acked its current one.
+
+### Expected output
+```
+# Worker A (fast — picks up most tasks):
+[*] Worker waiting for tasks...
+[>] Received: 'Task 1.'
+[✓] Done processing: 'Task 1.' (1s)
+[>] Received: 'Task 2.'
+...
+
+# Worker B (may get a slow task):
+[*] Worker waiting for tasks...
+[>] Received: 'Task 3...'
+[✓] Done processing: 'Task 3...' (3s)
+...
+```
+Notice that Worker A completes more tasks total — that's fair dispatch working correctly.
+
