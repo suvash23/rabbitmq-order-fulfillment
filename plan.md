@@ -22,8 +22,8 @@ Every phase follows this format:
 - [x] **Phase 1** — Project architecture & Docker environment
 - [x] **Phase 2** — Start RabbitMQ & PostgreSQL, explore the Management UI
 - [x] **Phase 3** — The Basics: Default Exchange and Simple Queues (Standalone PHP)
-- [ ] **Phase 4** — Worker Queues & Fair Dispatch (Prefetch Count) ← **YOU ARE HERE**
-- [ ] **Phase 5** — Message Acknowledgements (ack, nack, reject)
+- [x] **Phase 4** — Worker Queues & Fair Dispatch (Prefetch Count)
+- [ ] **Phase 5** — Message Acknowledgements (ack, nack, reject) ← **YOU ARE HERE**
 - [ ] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services)
 - [ ] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys)
 - [ ] **Phase 8** — Integrating with Laravel Web API
@@ -192,3 +192,56 @@ php laravel/task_producer.php
 ```
 Notice that Worker A completes more tasks total — that's fair dispatch working correctly.
 
+---
+
+## Phase 5 — Message Acknowledgements (ack, nack, reject)
+
+### RabbitMQ concepts you will learn
+
+| Concept | Method | When to use |
+|---|---|---|
+| **ack** | `$msg->ack()` | Successfully processed — remove from queue permanently. |
+| **nack + requeue** | `$msg->nack(false, true)` | Transient failure (timeout, blip) — put back for retry. |
+| **nack + drop** | `$msg->nack(false, false)` | Permanent failure (bad data) — discard (or route to DLX). |
+| **reject** | `$msg->reject(false)` | Same as nack+drop but for a single message; semantically explicit. |
+| **nack $multiple** | `$msg->nack(true, ...)` | Batch-nack: reject all unacked messages up to this delivery tag at once. |
+
+**Key insight:** With `auto_ack=true` (Phase 3's consumer), RabbitMQ removes a message the moment it's *delivered* — not when it's *processed*. If your worker crashes after receiving but before finishing, the message is gone forever. Manual ack is essential for reliability.
+
+### Implementation
+- `laravel/ack_producer.php` — sends 6 messages with prefixed types (GOOD, NACK_REQUEUE, NACK_DROP, REJECT)
+- `laravel/ack_consumer.php` — handles each prefix with the correct ack strategy
+
+### Commands to run
+```bash
+# Terminal 1 — start the consumer
+php laravel/ack_consumer.php
+
+# Terminal 2 — send all 6 test messages
+php laravel/ack_producer.php
+```
+
+### Expected output
+```
+[>] Attempt #1 — Received: 'GOOD:Order #101 processed'
+[✓] ACK   — Message processed and removed from queue.
+
+[>] Attempt #1 — Received: 'NACK_REQUEUE:Order #102 — transient DB error, please retry'
+[↩] NACK  — Transient error. Message re-queued (will retry once).
+
+[>] Attempt #1 — Received: 'GOOD:Order #103 processed'
+[✓] ACK   — Message processed and removed from queue.
+
+[>] Attempt #1 — Received: 'NACK_DROP:Order #104 — permanently malformed, drop it'
+[✗] NACK  — Permanently bad message. Discarded (not re-queued).
+
+[>] Attempt #1 — Received: 'REJECT:Order #105 — invalid payload, rejected'
+[✗] REJECT — Message explicitly rejected. Discarded (not re-queued).
+
+[>] Attempt #1 — Received: 'GOOD:Order #106 processed'
+[✓] ACK   — Message processed and removed from queue.
+
+[>] Attempt #2 — Received: 'NACK_REQUEUE:Order #102 — transient DB error, please retry'
+[✓] ACK   — Retry succeeded! Message acknowledged.
+```
+Notice Order #102 appears **twice** (attempts 1 and 2) — the requeue rescued it!
