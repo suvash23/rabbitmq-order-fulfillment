@@ -25,9 +25,9 @@ Every phase follows this format:
 - [x] **Phase 4** — Worker Queues & Fair Dispatch (Prefetch Count)
 - [x] **Phase 5** — Message Acknowledgements (ack, nack, reject)
 - [x] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services)
-- [ ] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys) ← **YOU ARE HERE**
-- [ ] **Phase 8** — Integrating with Laravel Web API
-- [ ] **Phase 9** — Building the Notification and Inventory Consumers
+- [x] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys)
+- [x] **Phase 8** — Integrating with Laravel Web API
+- [ ] **Phase 9** — Building the Notification and Inventory Consumers ← **YOU ARE HERE**
 - [ ] **Phase 10** — Dead Letter Exchanges (DLX) & Retry Mechanisms
 - [ ] **Phase 11** — Final verification & Cleanup
 
@@ -362,3 +362,133 @@ php laravel/topic_producer.php
 | `shipment.dispatched` | ✗ | ✗ | ✓ |
 
 **Count:** Order=3, Payment=1, Audit=5
+
+---
+
+## Phase 8 — Integrating with Laravel Web API
+
+### RabbitMQ concepts you learned
+
+| Concept | What it is |
+|---|---|
+| **Service class** | Encapsulate AMQP connection/channel setup in `RabbitMQService`. Controllers stay thin; they call `publish()` and never touch the broker directly. |
+| **Idempotent exchange_declare** | Calling `exchange_declare()` on every request is safe — RabbitMQ checks the declaration matches and moves on. Best practice for stateless API workers. |
+| **Persistent messages from API** | Same `DELIVERY_MODE_PERSISTENT` flag as in the standalone scripts; now it comes from real business logic inside a controller. |
+| **Routing key from domain logic** | The controller, not a script, decides the routing key (`order.placed`). Future states (`order.cancelled`) are just different publish calls. |
+| **Save-before-publish ordering** | Persist to DB first; then publish. Consumers can safely look up the order by its UUID because the record is guaranteed to exist before the event arrives. |
+| **UUID primary keys** | Generated server-side before the DB insert. The same UUID goes into the RabbitMQ payload — no round-trip needed. |
+
+### Architecture — what changed
+
+```
+POST /api/orders
+        │
+        │  Laravel API (port 8000)  ← NEW: real HTTP endpoint
+        │  OrderController
+        │    1. validate
+        │    2. Order::create() → PostgreSQL  ← persisted first
+        │    3. RabbitMQService::publish('order.placed', payload)
+        │    4. order->update(['event_routed_at' => now()])
+        │    5. return 201 JSON
+        ▼
+      RabbitMQ   shop.events (topic exchange)
+        │
+        ├── order.*     → [inventory.events queue]   (Phase 9)
+        └── #           → [audit.events queue]       (Phase 9)
+```
+
+### Files created
+
+| File | Purpose |
+|---|---|
+| `app/Services/RabbitMQService.php` | AMQP wrapper — connect, declare exchange, publish |
+| `app/Models/Order.php` | Eloquent model with UUID PK and `event_routed_at` |
+| `app/Http/Controllers/OrderController.php` | POST + GET /api/orders |
+| `routes/api.php` | API route definitions |
+| `database/migrations/..._create_orders_table.php` | `orders` table migration |
+| `config/rabbitmq.php` | RabbitMQ connection config (reads from .env) |
+
+### Commands to run
+
+```bash
+# 1. Make sure containers are running
+docker compose up -d
+
+# 2. Run the migration (creates orders table in PostgreSQL)
+docker exec -it rabbitmq-laravel-app php artisan migrate
+
+# 3. Start the Laravel dev server
+docker exec -it rabbitmq-laravel-app php artisan serve --host=0.0.0.0 --port=8000
+```
+
+### How to test it
+
+**Step 1 — (Optional) Start topic consumers to watch events flow through**
+```bash
+# Terminal A — Order consumer (binds order.*)
+docker exec -it rabbitmq-laravel-app php /var/www/html/topic_consumer_orders.php
+
+# Terminal B — Audit consumer (binds #, catches everything)
+docker exec -it rabbitmq-laravel-app php /var/www/html/topic_consumer_audit.php
+```
+
+**Step 2 — POST a new order**
+```bash
+curl -s -X POST http://localhost:8000/api/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"product": "Mechanical Keyboard", "quantity": 2, "total_price": 199.98}' | jq .
+```
+
+**Step 3 — Verify DB persistence**
+```bash
+curl -s http://localhost:8000/api/orders | jq .
+```
+
+**Step 4 — Validation errors**
+```bash
+# Missing required field
+curl -s -X POST http://localhost:8000/api/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"product": "Widget"}' | jq .
+```
+
+### Expected output
+
+**POST /api/orders — 201 response:**
+```json
+{
+  "message": "Order placed and event published.",
+  "order": {
+    "id":              "550e8400-e29b-41d4-a716-446655440000",
+    "product":         "Mechanical Keyboard",
+    "quantity":        2,
+    "total_price":     199.98,
+    "status":          "pending",
+    "event_routed_at": "2026-08-26T18:00:00+00:00",
+    "created_at":      "2026-08-26T18:00:00+00:00"
+  },
+  "routing_key": "order.placed",
+  "exchange":    "shop.events"
+}
+```
+
+**Consumer terminals — same event arrives at both:**
+```
+# topic_consumer_orders.php:
+[ORDER SERVICE]  ▶ order.placed
+                 Order ID : 550e8400-...
+                 Product  : Mechanical Keyboard (qty: 2)
+
+# topic_consumer_audit.php:
+[AUDIT SERVICE]  ▶ order.placed
+                 All fields logged.
+```
+
+**Validation failure — 422 response:**
+```json
+{
+  "message": "The quantity field is required.",
+  "errors": { "quantity": ["The quantity field is required."] }
+}
+```
+
