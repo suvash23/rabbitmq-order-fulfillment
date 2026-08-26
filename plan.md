@@ -27,8 +27,8 @@ Every phase follows this format:
 - [x] **Phase 6** — Fanout Exchanges (Broadcast to Multiple Services)
 - [x] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys)
 - [x] **Phase 8** — Integrating with Laravel Web API
-- [ ] **Phase 9** — Building the Notification and Inventory Consumers ← **YOU ARE HERE**
-- [ ] **Phase 10** — Dead Letter Exchanges (DLX) & Retry Mechanisms
+- [x] **Phase 9** — Building the Notification and Inventory Consumers
+- [ ] **Phase 10** — Dead Letter Exchanges (DLX) & Retry Mechanisms ← **YOU ARE HERE**
 - [ ] **Phase 11** — Final verification & Cleanup
 
 ---
@@ -492,3 +492,80 @@ curl -s -X POST http://localhost:8000/api/orders \
 }
 ```
 
+---
+
+## Phase 9 — Building the Notification and Inventory Consumers
+
+### RabbitMQ concepts you learned
+
+| Concept | What it is |
+|---|---|
+| **Durable Queues** | Survive broker restart; messages accumulate while consumer is offline. |
+| **Topic Binding** | Multiple queues bind to the same exchange with the same pattern (`order.*`), each receiving its own copy. |
+| **Long-running processes** | Artisan commands that use `basic_consume` and block using `wait()` to listen continuously. |
+| **DB Feedback Loop** | Consumers act on events and update database state (e.g. order status `processing`), closing the loop. |
+
+### Architecture — what changed
+
+```text
+POST /api/orders
+        │
+       ...
+       RabbitMQ   shop.events (topic exchange)
+        │
+        ├── order.*     → [inventory.orders queue]     → ConsumeInventoryOrders
+        └── order.*     → [notification.orders queue]  → ConsumeNotificationOrders
+```
+
+### Files created
+
+| File | Purpose |
+|---|---|
+| `app/Console/Commands/ConsumeInventoryOrders.php` | Listens to `order.*`, simulates stock check (10% transient failure), updates DB. |
+| `app/Console/Commands/ConsumeNotificationOrders.php` | Listens to `order.*`, logs mock emails to `laravel.log`, stamps DB. |
+
+### Commands to run
+
+```bash
+# Terminal 1 — Inventory Service
+docker exec -it rabbitmq-laravel-app php artisan rabbitmq:consume:inventory
+
+# Terminal 2 — Notification Service
+docker exec -it rabbitmq-laravel-app php artisan rabbitmq:consume:notifications
+
+# Terminal 3 — Send API request
+curl -s -X POST http://localhost:8000/api/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"product": "Gaming Mouse", "quantity": 1, "total_price": 59.99}' | jq .
+```
+
+### Expected output
+
+**Inventory Service terminal:**
+```
+[INVENTORY SERVICE] Starting consumer...
+...
+  ▶ order.placed
+    Order ID : <uuid>
+    Product  : Gaming Mouse (qty: 1)
+    Action   : Checking stock & reserving inventory...
+    DB       : status → processing
+    Stock    : ✓ Reserved successfully.
+    ✓ ACK — message acknowledged.
+```
+
+**Notification Service terminal:**
+```
+[NOTIFICATION SERVICE] Starting consumer...
+...
+  ▶ order.placed
+    Order ID : <uuid>
+    To       : customer@example.com
+    Subject  : Order Confirmed — #<uuid>
+    Body     : Hi! Your order for 1× Gaming Mouse (total: $59.99) has been confirmed and is being processed.
+    Log      : ✓ Written to storage/logs/laravel.log
+    DB       : notification_sent_at → stamped
+    ✓ ACK — message acknowledged.
+```
+
+---

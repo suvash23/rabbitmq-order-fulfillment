@@ -39,12 +39,14 @@ class Order extends Model
         'total_price',
         'status',
         'event_routed_at',
+        'notification_sent_at',
     ];
 
     protected $casts = [
         'quantity' => 'integer',
         'total_price' => 'decimal:2',
         'event_routed_at' => 'datetime',
+        'notification_sent_at' => 'datetime',
     ];
 
     /**
