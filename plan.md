@@ -28,8 +28,8 @@ Every phase follows this format:
 - [x] **Phase 7** — Topic Exchanges (Pattern Matching & Routing Keys)
 - [x] **Phase 8** — Integrating with Laravel Web API
 - [x] **Phase 9** — Building the Notification and Inventory Consumers
-- [ ] **Phase 10** — Dead Letter Exchanges (DLX) & Retry Mechanisms ← **YOU ARE HERE**
-- [ ] **Phase 11** — Final verification & Cleanup
+- [x] **Phase 10** — Dead Letter Exchanges (DLX) & Retry Mechanisms
+- [ ] **Phase 11** — Final verification & Cleanup ← **YOU ARE HERE**
 
 ---
 
@@ -566,6 +566,79 @@ curl -s -X POST http://localhost:8000/api/orders \
     Log      : ✓ Written to storage/logs/laravel.log
     DB       : notification_sent_at → stamped
     ✓ ACK — message acknowledged.
+```
+
+---
+
+## Phase 10 — Dead Letter Exchanges (DLX) & Retry Mechanisms
+
+### RabbitMQ concepts you will learn
+
+| Concept | What it is |
+|---|---|
+| **Dead Letter Exchange (DLX)** | A standard exchange that receives messages which are rejected (`nack` with `requeue=false`), expired (TTL), or dropped due to queue length limits. |
+| **Dead Letter Queue (DLQ)** | A queue bound to the DLX. Used as a holding area for poisoned (permanently failing) messages so they can be inspected later without blocking the main queue. |
+| **Queue Arguments** | Specifying configuration parameters when declaring a queue, such as `x-dead-letter-exchange`, which tells RabbitMQ where to send dead letters. |
+
+### Architecture — what changed
+
+```text
+POST /api/payments
+        │
+       ...
+       RabbitMQ   shop.events (topic exchange)
+        │
+        └── payment.*   → [payment.orders queue]     → ConsumePaymentOrders
+                               │
+            (nack, requeue = false)
+                               │
+                               ▼
+                        dlx.shop (DLX - fanout exchange)
+                               │
+                               └──→ [dlq.payments queue] → ProcessDLQ
+```
+
+### Files created
+
+| File | Purpose |
+|---|---|
+| `app/Console/Commands/ConsumePaymentOrders.php` | Simulates a payment service. Declares a queue with DLX arguments. Intentionally `nack(requeue=false)` on invalid payloads to simulate a poison message. |
+| `app/Console/Commands/ProcessDLQ.php` | Listens to the `dlq.payments` queue to inspect rejected messages. |
+
+### Commands to run
+
+```bash
+# Terminal 1 — Start the Payment Consumer
+docker exec -it rabbitmq-laravel-app php artisan rabbitmq:consume:payments
+
+# Terminal 2 — Start the DLQ Processor
+docker exec -it rabbitmq-laravel-app php artisan rabbitmq:process:dlq
+
+# Terminal 3 — Send a valid event (using the topic producer)
+docker exec -it rabbitmq-laravel-app php /var/www/html/topic_producer.php
+```
+*(Note: `topic_producer.php` from Phase 7 sends a `payment.failed` event, which our new payment service will pick up and selectively reject, triggering the DLX).*
+
+### Expected output
+
+**Payment Service terminal:**
+```
+[PAYMENT SERVICE] Starting consumer...
+...
+  ▶ payment.failed
+    Action   : Validating payload...
+    ✗ Error  : Missing payment token in payload!
+    ✗ NACK   : Permanently rejected (requeue=false). Sent to DLX.
+```
+
+**DLQ Processor terminal:**
+```
+[DEAD LETTER QUEUE (DLQ) PROCESSOR]
+...
+  ▶ Received poison message!
+    Original Routing Key: payment.failed
+    Death Reason: rejected
+    Action: Alerting admin & archiving message... (ack)
 ```
 
 ---
